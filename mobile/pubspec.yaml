@@ -1,0 +1,28 @@
+name: knee_tracker
+description: "KneeTracker: live pressure and knee-motion awareness."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  supabase_flutter: 2.18.3
+  fl_chart: 1.3.1
+  provider: 6.1.5+1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: Atkinson
+      fonts:
+        - asset: assets/fonts/Atkinson-Regular.ttf
+        - asset: assets/fonts/Atkinson-Bold.ttf
+          weight: 700

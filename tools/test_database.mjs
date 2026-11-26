@@ -1,0 +1,47 @@
+// Isolated PostgreSQL engine; no connection to the user's cloud database.
+import { PGlite } from './.runtime/node_modules/@electric-sql/pglite/dist/index.js';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const db = new PGlite();
+await db.exec(`create role anon; create role authenticated;
+  create schema auth; create table auth.users(id uuid primary key);
+  create function auth.uid() returns uuid language sql stable as
+  $$select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid$$;
+  grant usage on schema public, auth to anon, authenticated;
+  grant execute on function auth.uid() to authenticated;
+`);
+const sql = readFileSync(new URL('../supabase/migrations/001_sensor_tables.sql', import.meta.url), 'utf8');
+// Logical replication is tested against Supabase, not emulated by WASM Postgres.
+await db.exec(sql.replace('alter publication supabase_realtime add table public.sensor_readings;', ''));
+const owner = '11111111-1111-4111-8111-111111111111';
+const other = '22222222-2222-4222-8222-222222222222';
+await db.exec(`insert into auth.users values ('${owner}'), ('${other}');
+insert into devices(id, owner, name) values ('test-leg', '${owner}', 'Test leg'), ('other-leg', '${other}', 'Other leg');`);
+const fields = 'device_id,session_id,device_ts,heel,ball,toe,thigh_ax,thigh_ay,thigh_az,thigh_gx,thigh_gy,thigh_gz,shank_ax,shank_ay,shank_az,shank_gx,shank_gy,shank_gz,knee_angle,step_count';
+const sample = (device, timestamp, angle=30) => `('${device}','33333333-3333-4333-8333-333333333333','${timestamp}',100,50,50,0,0,1,0,0,0,0,0,1,0,0,0,${angle},1)`;
+const insert = (value) => `insert into sensor_readings(${fields}) values ${value}`;
+await db.exec('set role anon');
+await db.exec(insert(sample('test-leg','2026-11-26T10:00:00Z')));
+await db.exec(insert(sample('test-leg','2026-11-26T10:00:00Z')));
+await assert.rejects(db.exec('select * from sensor_readings'), /permission denied/);
+await assert.rejects(db.exec('select * from devices'), /permission denied/);
+await assert.rejects(db.exec('update sensor_readings set heel=0'), /permission denied/);
+await assert.rejects(db.exec('delete from sensor_readings'), /permission denied/);
+await assert.rejects(db.exec(insert(sample('unknown-leg','2026-11-26T10:00:01Z'))));
+await assert.rejects(db.exec(insert(sample('other-leg','2026-11-26T10:00:01Z'))), /different device/);
+await db.exec(insert(sample('test-leg','2026-11-26T10:00:01Z',50)));
+await db.exec(`reset role; set role authenticated; set request.jwt.claim.sub='${other}'`);
+assert.equal((await db.query('select * from sensor_readings')).rows.length,0);
+assert.equal((await db.query('select * from sessions')).rows.length,0);
+await db.exec(`set request.jwt.claim.sub='${owner}'`);
+assert.equal((await db.query('select * from sensor_readings')).rows.length,2);
+const summary = (await db.query('select * from sessions')).rows[0];
+assert.equal(Number(summary.sample_count),2);
+assert.equal(summary.max_knee_angle,50);
+assert.equal(summary.angle_variability,10);
+assert.equal(summary.avg_heel_forefoot_ratio,1);
+await assert.rejects(db.exec(insert(sample('test-leg','2026-11-26T10:00:02Z'))), /permission denied/);
+await db.exec('reset role; delete from sensor_readings');
+assert.equal((await db.query('select * from sessions')).rows.length,1);
+await db.close();
+console.log('PASS: anon insert only, unknown device rejected, owner isolation, session isolation, idempotency, summary math, retention.');
